@@ -1,0 +1,104 @@
+==============================================================================================
+  FASE 6 - ANALISIS DEL ENSAYO DE CO-LOCALIZACION (CP 6.2)
+==============================================================================================
+
+[1] Continuidad por nodo (perdida de muestras)
+  Nodo 1   45845 muestras | ts 40 -> 45884 (366.76 s) | saltos: 0 | faltantes: 0 | repetidos/retrocesos: 0
+  Nodo 2   45845 muestras | ts 40 -> 45884 (366.76 s) | saltos: 0 | faltantes: 0 | repetidos/retrocesos: 0
+  Comunes: 45845 (366.75 s, 6.11 min) | solo en Nodo 1: 0 | solo en Nodo 2: 0
+  (sin DIAG para: Nodo 1, Nodo 2; esa comprobacion no se pudo hacer)
+
+[2] Saturacion del sensor (|a| >= 2.03 g; tope digital = +-2.048 g)
+  Nodo 1  muestras recortadas  X: 0  Y: 0  Z: 169  (|a| maximo = 2.048 g)
+  Nodo 2  muestras recortadas  X: 0  Y: 0  Z: 102  (|a| maximo = 2.048 g)
+
+[3] Impactos (desviacion vectorial >= 0.25 g; un evento termina tras 1.0 s sin actividad)
+  Eventos: Nodo 1 = 74 | Nodo 2 = 74
+  Emparejados: 73 | sin pareja: Nodo 1 = 1, Nodo 2 = 1
+  Diferencia del INSTANTE DE INICIO del impacto (Nodo 2 - Nodo 1): media -0.27 muestras | max |dif| = 13 muestras (104 ms)
+     exactamente 0: 83.6 % | dentro de +-1 muestra (8 ms): 95.9 % | dentro de +-3 muestras: 97.3 %
+  Diferencia del INSTANTE DEL PICO: media 1.18 muestras | max |dif| = 49 | dentro de +-1 muestra: 57.5 %
+     (el pico es menos fiable que el inicio en rafagas de varios golpes o con saturacion)
+  Intervalo entre impactos (Nodo 1): mediana 4.96 s | min 1.67 | max 10.22 | esperado ~5.0 s
+     intervalo largo de 10.2 s tras el impacto de t = 152.7 s (si falta en AMBOS nodos es un toque omitido, no perdida)
+     intervalo largo de 9.9 s tras el impacto de t = 302.9 s (si falta en AMBOS nodos es un toque omitido, no perdida)
+  Impactos con muestras recortadas: Nodo 1 = 69, Nodo 2 = 59
+
+[4] Ventanas deslizantes de 20 s (paso 10 s)
+  r0 = r en retardo 0 | Ln = retardo con |lag| <= 3 muestras | Lw = retardo con |lag| <= 250 ms
+  (~ = ese eje no tiene senal comun en la ventana: r max < 0.50; su retardo se ignora)
+  Ventana [s]    RMSz mg | X: r0  Ln  Lw     | Y: r0  Ln  Lw     | Z: r0  Ln  Lw     | Estado
+  ------------------------------------------------------------------------------------------------------
+  [  0.0- 20.0]   158.7 | 0.515   0    0    | 0.541   0    0    | 0.682   0    0    | OK
+  [ 10.0- 30.0]   144.9 | 0.658   0    0    | 0.578   0    0    | 0.712   0    0    | OK
+  [ 20.0- 40.0]   126.8 | 0.506   0    0    | 0.604   0    0    | 0.703   0    0    | OK
+  [ 30.0- 50.0]   138.4 | 0.645   0    0    | 0.757   0    0    | 0.628   0    0    | OK
+  [ 40.0- 60.0]   155.1 | 0.682   0    0    | 0.552   0    0    | 0.380   0    0~   | OK
+  [ 50.0- 70.0]   153.5 | 0.502   0    0    | 0.608   0    0    | 0.360   0    0~   | OK
+  [ 60.0- 80.0]   149.6 | 0.510   0    0    | 0.693   0    0    | 0.555   0    0    | OK
+  [ 70.0- 90.0]   154.8 | 0.654   0    0    | 0.678   0    0    | 0.634   0    0    | OK
+  [ 80.0-100.0]   152.8 | 0.515   0    0    | 0.398   0    0~   | 0.548   0    0    | OK
+  [ 90.0-110.0]   140.9 | 0.514   0    0    | 0.399   0    0~   | 0.491   0    0~   | OK
+  [100.0-120.0]   118.2 | 0.605   0    0    | 0.671   0    0    | 0.541   0    0    | OK
+  [110.0-130.0]   109.5 | 0.524   0    0    | 0.489   0    0~   | 0.411   0    0~   | OK
+  [120.0-140.0]   138.1 | 0.662   0    0    | 0.555   0    0    | 0.574   0    0    | OK
+  [130.0-150.0]   159.1 | 0.565   0    0    | 0.604   0    0    | 0.596   0    0    | OK
+  [140.0-160.0]   118.3 | 0.399   0    0~   | 0.524   0    0    | 0.523   0    0    | OK
+  [150.0-170.0]    98.8 | 0.477   0    0~   | 0.477   0    0~   | 0.648   0    0    | OK
+  [160.0-180.0]   125.6 | 0.312   0    0~   | 0.576   0    0    | 0.651   0    0    | OK
+  [170.0-190.0]   121.2 | 0.302   0    0~   | 0.664   0    0    | 0.680   0    0    | OK
+  [180.0-200.0]   144.1 | 0.696   0    0    | 0.540   0    0    | 0.595   0    4    | lobulo lateral (Ln = 0)
+  [190.0-210.0]   165.4 | 0.414   0    0~   | 0.237   0    0~   | 0.585   0    4    | lobulo lateral (Ln = 0)
+  [200.0-220.0]   139.3 | 0.146   0    0~   | 0.181   0    0~   | 0.649   0    0    | OK
+  [210.0-230.0]   118.9 | 0.416   0    0~   | 0.447   0    0~   | 0.609   0    0    | OK
+  [220.0-240.0]   135.2 | 0.461   0    0~   | 0.510   0    0    | 0.627   0    0    | OK
+  [230.0-250.0]   150.3 | 0.647   0    0    | 0.697   0    0    | 0.760   0    0    | OK
+  [240.0-260.0]   157.2 | 0.608   0    0    | 0.588   0    0    | 0.731   0    0    | OK
+  [250.0-270.0]   160.1 | 0.435   0    0~   | 0.621   0    0    | 0.630   0    0    | OK
+  [260.0-280.0]   145.2 | 0.314   0    0~   | 0.662   0    0    | 0.626   0    0    | OK
+  [270.0-290.0]   123.2 | 0.265   0    0~   | 0.567   0    0    | 0.612   0    0    | OK
+  [280.0-300.0]   130.3 | 0.511   0    0    | 0.660   0    0    | 0.641   0    0    | OK
+  [290.0-310.0]   120.5 | 0.789   0    0    | 0.614   0    0    | 0.669   0    0    | OK
+  [300.0-320.0]   129.4 | 0.558   0    0    | 0.556   0    0    | 0.713   0    0    | OK
+  [310.0-330.0]   151.0 | 0.567   0    0    | 0.566   0    0    | 0.675   0    0    | OK
+  [320.0-340.0]   136.4 | 0.726   0    0    | 0.579   0    0    | 0.590   0    0    | OK
+  [330.0-350.0]   134.3 | 0.460   0    0~   | 0.723   0    0    | 0.701   0    0    | OK
+  [340.0-360.0]   128.4 | 0.403   0    0~   | 0.726   0    0    | 0.691   0    0    | OK
+  ------------------------------------------------------------------------------------------------------
+  Ventanas: 35 | con retardo estrecho != 0: 0 | solo lobulo lateral en el rango ancho: 2 | sin senal comun: 0 | limpias: 33
+  r0 medio por eje  X: 0.513  Y: 0.567  Z: 0.612  (minimo 0.146)
+  Deriva (eje Z, busqueda +-3 muestras): primer minuto 0 muestras | ultimo minuto 0 muestras | variacion 0 muestras (0 ms)
+  Nota: 2 ventanas solo tienen retardo en el rango ancho con Ln = 0: es el maximo secundario de la correlacion (lobulo lateral), no un desfase real.
+
+[5] Correlacion global en retardo 0 (registro completo)
+  Filtro pasabajos              X        Y        Z
+  sin filtrar               0.516    0.560    0.610
+  <= 10 Hz                  0.366    0.360    0.096
+  <= 20 Hz                  0.402    0.447    0.137
+  <= 30 Hz                  0.324    0.464    0.750
+  Si r sube al filtrar: la diferencia esta en las frecuencias altas (aliasing/jitter de muestreo).
+  Si sigue baja: montaje/orientacion de ejes, o poca energia bajo el corte (domina el ruido). Interpretalo con cuidado.
+  Magnitud vectorial |Delta a| (no depende de como esten orientados los ejes): r(0) = 0.862 | r max (+-3 muestras) = 0.862 en retardo 0 muestras
+
+==============================================================================================
+  VEREDICTO CP 6.2 (criterios propuestos; los umbrales se ajustan en la configuracion)
+==============================================================================================
+  [OK     ] Sin perdida de muestras: timestamps continuos en ambos nodos
+  [OK     ] Los picos coinciden en el tiempo: 73 impactos emparejados (99 %), 96 % dentro de +-1 muestra, max |dif| = 13 muestras
+  [OK     ] Sin desfase acumulativo: ninguna ventana con retardo real y deriva de 0 muestras entre el primer y el ultimo minuto
+  [INFO   ] Correlacion r(0) media X/Y/Z = 0.51 / 0.57 / 0.61: moderada: no se debe afirmar que las formas de onda son identicas
+  [AVISO  ] Hay muestras saturadas en +-2 g: las amplitudes de los picos mayores no son fiables; la coincidencia se afirma en el TIEMPO, no en la amplitud.
+
+Archivos generados:
+  colocalizacion_alineada_fase6.csv
+  colocalizacion_alineada_fase6.npy  (columnas: timestamp, t_s, x1, y1, z1, x2, y2, z2 en g)
+  eventos_fase6.csv
+  ventanas_fase6.csv
+  resumen_fase6.json
+  -> Figura guardada: ventana_fase6_25s_55s.png
+  -> Figura guardada: fig_py_colocalizacion.png
+  -> Figura guardada: ventana_fase6_336s_366s.png
+  -> Figura guardada: fig_py_crosscorr.png
+  -> Figura guardada: fig_py_validacion_ventanas.png
+  -> Figura guardada: fig_py_eventos.png
+  -> Figura guardada: fig_py_resumen_ensayo.png

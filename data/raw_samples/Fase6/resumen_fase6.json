@@ -1,0 +1,50 @@
+{
+ "fs_hz": 125.0,
+ "muestras_comunes": 45845,
+ "duracion_s": 366.752,
+ "umbral_evento_g": 0.25,
+ "nodo1": {
+  "muestras": 45845,
+  "ts_ini": 40,
+  "ts_fin": 45884,
+  "impactos": 74
+ },
+ "nodo2": {
+  "muestras": 45845,
+  "ts_ini": 40,
+  "ts_fin": 45884,
+  "impactos": 74
+ },
+ "impactos_emparejados": 73,
+ "fraccion_emparejados": 0.9864864864864865,
+ "fraccion_dentro_1_muestra": 0.958904109589041,
+ "max_dif_inicio_muestras": 13,
+ "r0_medio_xyz": [
+  0.5131903382738887,
+  0.5668473977373205,
+  0.6119809729678523
+ ],
+ "r_magnitud_vectorial_0": 0.8616369757935339,
+ "ventanas": 35,
+ "ventanas_con_retardo": 0,
+ "ventanas_sin_senal": 0,
+ "deriva_muestras": 0,
+ "deriva_evaluable": true,
+ "veredicto": [
+  {
+   "criterio": "Sin perdida de muestras",
+   "ok": true,
+   "detalle": "timestamps continuos en ambos nodos"
+  },
+  {
+   "criterio": "Los picos coinciden en el tiempo",
+   "ok": true,
+   "detalle": "73 impactos emparejados (99 %), 96 % dentro de +-1 muestra, max |dif| = 13 muestras"
+  },
+  {
+   "criterio": "Sin desfase acumulativo",
+   "ok": true,
+   "detalle": "ninguna ventana con retardo real y deriva de 0 muestras entre el primer y el ultimo minuto"
+  }
+ ]
+}

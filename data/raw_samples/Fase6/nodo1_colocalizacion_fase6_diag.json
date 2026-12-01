@@ -1,0 +1,16 @@
+{
+ "id": 1,
+ "fs_hz": 125.0,
+ "diag": null,
+ "stats": {
+  "leidos": 850,
+  "ok": 849,
+  "crc": 0,
+  "inconsistentes": 0,
+  "marcadores": 0,
+  "saltos": 0,
+  "faltantes": 0,
+  "retrocesos": 0,
+  "relleno_descartado": 1
+ }
+}
