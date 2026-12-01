@@ -1,51 +1,77 @@
 // *****************************************************************************
-// Nodo Sensor - Fase 4: Doble bufer (Ping-Pong) y trama estructurada de 512 bytes
+// Nodo Sensor - Fase 5: ADXL355 + Doble bufer (Ping-Pong) + microSD, sobre la arquitectura de la Fase 4
 // dsPIC33EP256MC202, Fosc = 80 MHz (FRC+PLL), Fcy = 40 MHz
 //
-// ARQUITECTURA
-//   INT1 (pulso fisico, prioridad 5)  -> LLENA el bufer activo (cabecera, ID, timestamp,
-//                                        carga util sintetica) y conmuta al bufer
-//                                        complementario. Nunca toca la SD.
-//   main()                            -> detecta el bufer LLENO, calcula el CRC16 y ejecuta
-//                                        SD_Write_Block() sobre ese bufer.
-//   urx_1 (UART1 RX, prioridad 7)     -> valida la trama de tiempo del Concentrador y
-//                                        resincroniza timestamp_local (como en la Fase 3).
+// IDEA CENTRAL: cada pulso fisico INT1 del Concentrador es el RELOJ DE MUESTREO. En cada pulso se
+// toma UNA terna (X,Y,Z) del ADXL355 y se guarda en el bufer activo. Como el pulso llega a todos los
+// nodos a la vez, las muestras de los Nodos A y B quedan atadas al mismo contador de pulsos.
+//   timestamp = contador de pulsos (+1 por pulso INT1, resincronizado por la trama RS485).
+//   tiempo en segundos = timestamp / PULSOS_POR_SEG.
 //
-//   Estados de cada bufer:  LIBRE -> LLENO (lo marca INT1) -> ESCRIBIENDO (main) -> LIBRE
-//   Proteccion contra desbordamiento: INT1 solo escribe en un bufer LIBRE. Si el bufer
-//   activo no esta libre, NO lo sobrescribe: cuenta overflowBuf y descarta ese pulso
-//   (en la SD se vera como un salto de timestamp).
+// ARQUITECTURA (igual que la Fase 4)
+//   INT1 (prioridad 5)  -> lee el ADXL355 (SPI2), llena el bufer activo y, al completar
+//                          TERNAS_POR_SECTOR ternas, lo marca LLENO y conmuta al otro. Nunca toca la SD.
+//   main()              -> detecta el bufer LLENO, calcula el CRC16 y ejecuta SD_Write_Block() (SPI1).
+//   urx_1 (UART1, prio 7)-> valida la trama de tiempo del Concentrador y resincroniza timestamp_local.
+//   Estados de cada bufer: LIBRE -> LLENO (INT1) -> ESCRIBIENDO (main) -> LIBRE
+//   Proteccion contra desbordamiento: INT1 solo abre un sector nuevo en un bufer LIBRE. Si no lo esta,
+//   descarta el pulso y cuenta overflowBuf (en la SD se ve como un salto de timestamp).
 //
-// TRAMA DE 512 BYTES (sectores de datos, desde SECTOR_INICIAL)
-//   0-3     : AA 55 AA 55            cabecera fija
-//   4-5     : 00 ID                  ID del nodo (0x0001 / 0x0002)
-//   6-9     : timestamp uint32       big-endian (contador de sincronismo, +1 por pulso)
-//   10-507  : 498 bytes de carga util sintetica, patron 0-255 repetido
-//             PATRON_CONTINUO = 0 -> cada sector reinicia en 0x00 (termina en 0xF1)
-//             PATRON_CONTINUO = 1 -> el patron continua entre sectores
-//   508-509 : CRC16-CCITT-FALSE (poly 0x1021, init 0xFFFF) de los bytes 0..507, big-endian
-//   510-511 : 55 AA                  marcador de fin de bloque
+// COMO SE LEE EL SENSOR EN CADA PULSO
+//   El ADXL355 muestrea a su propio ODR (>= la tasa de pulsos) y guarda las ternas en su FIFO.
+//   En cada pulso se vacia el FIFO y se conserva la terna MAS RECIENTE. Si no hubo dato nuevo se
+//   repite la ultima y se marca. Con 125 pulsos/s y ODR 250 Hz normalmente llegan ~2 ternas por pulso.
 //
-// SECTOR DE DIAGNOSTICO (SECTOR_DIAG = SECTOR_INICIAL-1), todo big-endian:
+// TRAMA DE 512 BYTES (sectores de datos, desde SECTOR_INICIAL), big-endian
+//   0-3     AA 55 AA 55            cabecera fija
+//   4-5     00 ID                  ID del nodo
+//   6-9     timestamp uint32       de la PRIMERA terna del sector (las siguientes: +1 por terna)
+//   10-21   META (12 bytes)
+//             10      banderas: bit0 = FIFO del sensor casi lleno (>=31 ternas, posible perdida)
+//                               bit1 = desalineacion de marcadores (se reinicio el sensor)
+//                               bit2 = hubo al menos una terna repetida (pulso sin dato nuevo)
+//                               bit3 = pulso(s) perdido(s): ts ultima - ts primera != ternas-1
+//             11-14   timestamp de la ULTIMA terna (uint32)
+//             15-16   PULSOS_POR_SEG (uint16)
+//             17-18   ODR del ADXL355 en Hz (uint16)
+//             19      ternas validas en este sector (54; menos en el sector final)
+//             20-21   ternas repetidas en este sector (uint16)
+//   22-507  54 ternas x 9 bytes tal como las entrega el FIFO del ADXL355: X3 X2 X1 Y3 Y2 Y1 Z3 Z2 Z1
+//           (20 bits justificados a la izquierda; los 4 bits bajos del 3er byte son marcadores:
+//            bit0 = 1 solo en X, bit1 = FIFO vacio). Valor: (b3<<12 | b2<<4 | b1>>4), signo de 20 bits.
+//           +-2 g -> 256000 LSB/g. Si el sector tiene menos de 54 ternas, el resto va en ceros.
+//   508-509 CRC16-CCITT-FALSE (poly 0x1021, init 0xFFFF) de los bytes 0..507
+//   510-511 55 AA
+//
+// SECTOR DE DIAGNOSTICO (SECTOR_DIAG = SECTOR_INICIAL-1), big-endian:
 //   0-3 'D''I''A''G' | 4-5 ID | 6-9 sector_actual | 10-13 pulsos INT1 | 14-17 sectores llenados
 //   18-21 sectores escritos | 22-25 overflow | 26-29 errores SD | 30-33 tramas validas
 //   34-37 errores checksum | 38-41 discrepancias pulso/trama | 42-45 saltos de ts en tramas
 //   46-49 bytes fuera de trama | 50-53 tramas truncadas | 54-57 errores UART
 //   58-61 ocupacion maxima de bufers (1..2) | 62-65 t escritura min (us) | 66-69 max (us)
-//   70-73 promedio (us) | 74-77 ultimo (us) | 78-81 escrituras medidas | 510-511 55 AA
-//   Se escribe cuando los pulsos se detienen (DIAG_REPOSO_DECIMAS) y, opcionalmente,
-//   cada DIAG_CADA_N sectores.
+//   70-73 promedio (us) | 74-77 ultimo (us) | 78-81 escrituras medidas
+//   82-85 ternas totales | 86-89 ternas repetidas | 90-93 desalineaciones del FIFO
+//   94-97 veces FIFO casi lleno | 98-101 PULSOS_POR_SEG | 102-105 ODR del ADXL (Hz)
+//   106-109 DEVID_AD, DEVID_MST, PARTID, REVID del sensor | 510-511 55 AA
+//   Se escribe cuando los pulsos se detienen (DIAG_REPOSO_DECIMAS), DESPUES de grabar el sector
+//   parcial que haya quedado en el bufer activo, y opcionalmente cada DIAG_CADA_N sectores.
 //
 // MEDICION DEL TIEMPO DE ESCRITURA
 //   - Osciloscopio: el pin SD_ACTIVO (RA1) sube durante SD_Write_Block().
 //   - Temporizador: Timer1 (1:256 -> 6.4 us por cuenta) mide cada escritura exitosa.
 //
+// IMPORTANTE (Concentrador): PULSOS_POR_SEG del Concentrador debe ser IGUAL al de este archivo
+// (125 por defecto) y NUM_PULSOS_TREN = 0 para pulsos continuos.
+// IMPORTANTE (hardware): en Configuration Bits, "OSC2 Pin Function" = general purpose digital I/O
+// (RA3 es el CS del ADXL355).
+//
 // Proyecto MikroC: Oscillator Frequency = 80.000000 MHz, Oscillator Source = FRCPLL.
-// Archivos: Main_SD_Fase4.c, sdcard.c, spiSD.c (+ .h). rs485.c NO va en el nodo.
+// Archivos: Main_SD_Fase5.c, sdcard.c, spiSD.c, ADXL355_SPI.c (+ .h). rs485.c NO va en el nodo.
 // *****************************************************************************
 
 #include <spiSD.h>
 #include <sdcard.h>
+#include <ADXL355_SPI.h>
 #include <stdbool.h>
 #include <stdlib.h>
 
@@ -53,16 +79,17 @@
 #define RPINR20 (*((volatile unsigned int*)0x06C8))
 // RPINR0 (INT1R en los bits 14:8)
 #define RPINR0  (*((volatile unsigned int*)0x06A0))
+// RPINR22: SDI2R en los bits 6:0
+#define RPINR22_REG (*((volatile unsigned int*)0x06CC))
 
 // ------------------------------ CONFIGURACION --------------------------------
-#define ID_NODO              1        // 1 en el primer nodo, 2 en el segundo
-#define SECTOR_INICIAL       2048UL   // OJO: sobrescribe datos de la tarjeta desde ese sector
+#define ID_NODO              2        // 1 en el primer nodo, 2 en el segundo
+#define SECTOR_INICIAL       8192UL   // OJO: sobrescribe datos de la tarjeta desde ese sector
 #define SECTOR_DIAG          (SECTOR_INICIAL - 1)
 #define REINTENTOS_SD        3
 
-#define PATRON_CONTINUO      0        // 0 = reinicia en 0 en cada sector, 1 = continua entre sectores
 #define DIAG_CADA_N          0        // 0 = solo al detenerse los pulsos; N = tambien cada N sectores
-#define DIAG_REPOSO_DECIMAS  15       // 1.5 s sin pulsos -> escribe el sector de diagnostico
+#define DIAG_REPOSO_DECIMAS  15       // 1.5 s sin pulsos -> sector parcial + sector de diagnostico
 
 #define OSC_TUN              0
 #define BAUD_RS485           500000
@@ -75,8 +102,27 @@
 
 #define PPS_PIN_RP           46       // RB14 / RP46 -> INT1
 // Flanco de INT1: 0 = automatico, 1 = bajada, 2 = subida.
-// En la Fase 3 la polaridad detectada fue siempre 0 (flanco de subida): se fuerza.
 #define PPS_FLANCO           2
+
+// Tasa de muestreo = tasa de pulsos del Concentrador (debe coincidir con su PULSOS_POR_SEG).
+// <= 125 -> ADXL355 a ODR 250 Hz (filtro 62.5 Hz) | 126..250 -> ODR 1000 Hz (filtro 250 Hz)
+#define PULSOS_POR_SEG       125
+#if PULSOS_POR_SEG <= 125
+#define ADXL_REG_FILTRO      (NO_HIGH_PASS_FILTER | _62_5_Hz)
+#define ADXL_ODR_HZ          250
+#else
+#define ADXL_REG_FILTRO      (NO_HIGH_PASS_FILTER | _250_Hz)
+#define ADXL_ODR_HZ          1000
+#endif
+
+#define TERNAS_POR_SECTOR    54
+#define OFFSET_DATOS         22
+
+// Banderas del sector (byte 10)
+#define FL_FIFO_LLENO        0x01
+#define FL_DESALINEADO       0x02
+#define FL_REPETIDA          0x04
+#define FL_PULSO_PERDIDO     0x08
 
 // Estados de los bufers
 #define BUF_LIBRE            0
@@ -87,15 +133,14 @@
 // Pines
 sbit TEST at LATA2_bit;                    // LED D1
 sbit TEST_Direction at TRISA2_bit;
-sbit CsADXL at LATA3_bit;
-sbit CsADXL_Direction at TRISA3_bit;
+// CS_ADXL355 (RA3) ya esta definido en ADXL355_SPI.h
 sbit sd_CS_lat at LATB0_bit;
 sbit sd_CS_tris at TRISB0_bit;
 sbit sd_detect_port at PORTA.B4;
 sbit sd_detect_tris at TRISA4_bit;
 sbit MSRS485 at LATB12_bit;                // Control MAX485 (DE/RE)
 sbit MSRS485_Direction at TRISB12_bit;
-sbit SD_ACTIVO at LATA1_bit;               // En alto durante SD_Write_Block (osciloscopio). Verifica que RA1 este libre
+sbit SD_ACTIVO at LATA1_bit;               // En alto durante SD_Write_Block (osciloscopio)
 sbit SD_ACTIVO_Direction at TRISA1_bit;
 
 // Requerido por sdcard.c
@@ -114,8 +159,20 @@ unsigned char Buffer_B[512];
 unsigned char bufferDiag[512];
 unsigned char *bufPtr[2];                  // bufPtr[0] = Buffer_A, bufPtr[1] = Buffer_B
 volatile unsigned char estadoBuf[2];       // BUF_LIBRE / BUF_LLENO / BUF_ESCRIBIENDO
-unsigned char idxActivo;                   // bufer que llena INT1 (solo lo toca la ISR)
+volatile unsigned char idxActivo;          // bufer que llena INT1
 unsigned char idxEscritura;                // bufer que escribe main (solo lo toca main)
+
+// Sector en construccion (los modifica INT1; main solo en el cierre del sector parcial, con INT1 apagada)
+volatile unsigned char  nTernas;           // ternas ya guardadas en el bufer activo
+volatile unsigned char  flagsSec;
+volatile unsigned int   repetidasSec;
+volatile unsigned long  tsIniSec, tsUltSec;
+
+// ADXL355
+unsigned char ultimaMuestra[9];            // terna mas reciente valida
+unsigned char muestraLeida[9];
+unsigned char idADXL[4];                   // DEVID_AD, DEVID_MST, PARTID, REVID
+volatile unsigned char sensorListo;        // 1 = sensor midiendo y FIFO vaciado: INT1 puede registrar
 
 // Reloj y sincronismo
 volatile unsigned long  timestamp_local;   // contador local: +1 por pulso INT1, resincronizado por trama
@@ -134,6 +191,10 @@ volatile unsigned long  erroresChecksum;
 volatile unsigned long  cntFueraTrama;
 volatile unsigned long  cntSilencioMedio;
 volatile unsigned long  cntErrorUART;
+volatile unsigned long  ternasTotales;
+volatile unsigned long  ternasRepetidas;
+volatile unsigned long  desalineacionesFIFO;
+volatile unsigned long  fifoLlenoVeces;
 
 // Recepcion de la trama de tiempo
 unsigned char rxBuf[8];
@@ -142,6 +203,7 @@ unsigned char rxChk;
 volatile unsigned long  tsAnterior;
 volatile unsigned char  hayAnterior;
 volatile unsigned char  rxDescarte;
+unsigned int ledCnt;                       // cuenta de tramas para el LED de 1 s
 
 // Registro SD (solo main)
 unsigned long sector_actual;
@@ -153,16 +215,20 @@ unsigned long tWrMinUs, tWrMaxUs, tWrSumaUs, tWrUltimoUs, tWrN;
 // Prototipos
 void ConfiguracionPrincipal();
 void ConfigurarPPS_SPI1();
+void ConfigurarPPS_SPI2();
 void ConfigurarPPS_UART1();
 void ConfigurarPPS_INT1();
 void ConfigurarTimers();
 void ErrorFatal();
+void ErrorADXL();
 void VaciarUART();
 unsigned int CRC16(unsigned char *d, unsigned int n);
 void ProcesarBuffer(unsigned char *buf);
 unsigned char GuardarBloque(unsigned char *buf, unsigned long sector, unsigned char medir);
 void EscribirDiag();
 void PonerU32(unsigned char *b, unsigned int pos, unsigned long v);
+unsigned char LeerMuestraADXL();
+void CerrarSector(unsigned char nValidas);
 
 // *****************************************************************************
 void main() {
@@ -170,6 +236,8 @@ void main() {
     unsigned char estadoSD;
     unsigned char decimas;
     unsigned char diagHecho;
+    unsigned char diagPend;
+    unsigned char ent;
 
     TRISAbits.TRISA2 = 0;
     LATAbits.LATA2 = 1;                   // marca de vida
@@ -187,14 +255,35 @@ void main() {
         ErrorFatal();
     }
 
+    // ---- ADXL355 por SPI2 (modo 0, validado en la prueba) ----
+    CS_ADXL355 = 1;
+    Delay_ms(20);
+    SPI2_Init_Advanced(_SPI_MASTER, _SPI_8_BIT, _SPI_PRESCALE_SEC_2, _SPI_PRESCALE_PRI_4,
+                       _SPI_SS_DISABLE, _SPI_DATA_SAMPLE_MIDDLE, _SPI_CLK_IDLE_LOW, _SPI_ACTIVE_2_IDLE);
+    Delay_ms(10);
+
+    idADXL[0] = ADXL355_read_byte(DEVID_AD);
+    idADXL[1] = ADXL355_read_byte(DEVID_MST);
+    idADXL[2] = ADXL355_read_byte(PARTID);
+    idADXL[3] = ADXL355_read_byte(REVID);
+    if (!((idADXL[0] == 0xAD) && (idADXL[1] == 0x1D) && (idADXL[2] == 0xED))) {
+        ErrorADXL();
+    }
+
+    ADXL355_init(1);                                   // reset, +-2 g, STANDBY
+    ADXL355_write_byte(Filter, ADXL_REG_FILTRO);       // ODR segun PULSOS_POR_SEG (aun en STANDBY)
+    sensorListo = 0;                                   // la medicion arranca en el bucle, tras la sincronia
+
     // Doble bufer
     bufPtr[0] = Buffer_A;
     bufPtr[1] = Buffer_B;
     for (k = 0; k < 512; k++) { Buffer_A[k] = 0; Buffer_B[k] = 0; }
+    for (k = 0; k < 9; k++) { ultimaMuestra[k] = 0; muestraLeida[k] = 0; }
     estadoBuf[0] = BUF_LIBRE;
     estadoBuf[1] = BUF_LIBRE;
     idxActivo = 0;
     idxEscritura = 0;
+    nTernas = 0;  flagsSec = 0;  repetidasSec = 0;  tsIniSec = 0;  tsUltSec = 0;
 
     sector_actual     = SECTOR_INICIAL;
     sectoresEscritos  = 0;
@@ -204,7 +293,8 @@ void main() {
     sectoresLlenados = 0;  overflowBuf = 0;  maxOcupacion = 0;
     tramasValidas = 0;  discrepanciasPPS = 0;  saltosTiempo = 0;  erroresChecksum = 0;
     cntFueraTrama = 0;  cntSilencioMedio = 0;  cntErrorUART = 0;
-    hayAnterior = 0;  tsAnterior = 0;
+    ternasTotales = 0;  ternasRepetidas = 0;  desalineacionesFIFO = 0;  fifoLlenoVeces = 0;
+    hayAnterior = 0;  tsAnterior = 0;  ledCnt = 0;
     pulsosPPS = 0;  timestamp_local = 0;
     sincronizado = 0;  banPulso = 0;
 
@@ -218,6 +308,7 @@ void main() {
 
     decimas = 0;
     diagHecho = 0;
+    diagPend = 0;
     T2CON.TON = 1;                        // base de 100 ms para detectar reposo
 
     U1RXIE_bit = 1;
@@ -234,6 +325,19 @@ void main() {
             U1RXIE_bit = 1;
         }
 
+        // ---- Primera sincronia: arranca la medicion del ADXL355 y vacia su FIFO ----
+        // (INT1 no toca SPI2 mientras sensorListo = 0, asi que no hay conflicto)
+        if ((sincronizado == 1) && (sensorListo == 0)) {
+            ADXL355_write_byte(POWER_CTL, DRDY_OFF | MEASURING);
+            Delay_ms(300);                // asentamiento del filtro
+            for (k = 0; k < 40; k++) {
+                ent = ADXL355_read_byte(FIFO_ENTRIES) & 0x7F;
+                if (ent < 3) break;
+                ADXL355_read_FIFO(muestraLeida);
+            }
+            sensorListo = 1;
+        }
+
         // ---- Bufer lleno: CRC + escritura en SD. INT1 sigue llenando el otro bufer ----
         if (estadoBuf[idxEscritura] == BUF_LLENO) {
             estadoBuf[idxEscritura] = BUF_ESCRIBIENDO;
@@ -243,7 +347,14 @@ void main() {
             continue;                     // prioridad al vaciado de bufers
         }
 
-        // ---- Reposo: sin pulsos durante DIAG_REPOSO_DECIMAS -> sector de diagnostico ----
+        // ---- Diagnostico pendiente: solo cuando ambos bufers ya se vaciaron ----
+        if ((diagPend == 1) && (estadoBuf[0] == BUF_LIBRE) && (estadoBuf[1] == BUF_LIBRE)) {
+            EscribirDiag();
+            diagPend = 0;
+            TEST = 1;                     // D1 fijo encendido = captura terminada, ya se puede apagar
+        }
+
+        // ---- Reposo: sin pulsos durante DIAG_REPOSO_DECIMAS -> sector parcial + diagnostico ----
         if (T2IF_bit) {
             T2IF_bit = 0;
             if (banPulso) {
@@ -254,8 +365,13 @@ void main() {
                 decimas++;
             }
             if ((decimas >= DIAG_REPOSO_DECIMAS) && (diagHecho == 0) && (sincronizado == 1)) {
-                EscribirDiag();
+                INT1IE_bit = 0;           // sin pulsos: se cierra el sector parcial de forma segura
+                if ((nTernas > 0) && (estadoBuf[idxActivo] == BUF_LIBRE)) {
+                    CerrarSector(nTernas);
+                }
+                INT1IE_bit = 1;
                 diagHecho = 1;
+                diagPend = 1;
             }
         }
     }
@@ -306,6 +422,7 @@ unsigned char GuardarBloque(unsigned char *buf, unsigned long sector, unsigned c
     unsigned int  t;
     unsigned long tUs;
 
+    t = 0;
     for (n = 0; n < REINTENTOS_SD; n++) {
         if (medir) { SD_ACTIVO = 1; TMR1 = 0; T1IF_bit = 0; }
         r = SD_Write_Block(buf, sector);
@@ -337,6 +454,7 @@ unsigned char GuardarBloque(unsigned char *buf, unsigned long sector, unsigned c
 void EscribirDiag() {
     unsigned int  k;
     unsigned long sPulsos, sLlen, sOvf, sTramas, sChk, sDisc, sSalt, sFuera, sSil, sUart;
+    unsigned long sTern, sRep, sDes, sFifo;
     unsigned char sOcup;
     unsigned long prom, tmin;
 
@@ -345,6 +463,7 @@ void EscribirDiag() {
     sPulsos = pulsosPPS;   sLlen = sectoresLlenados;  sOvf = overflowBuf;   sOcup = maxOcupacion;
     sTramas = tramasValidas;  sChk = erroresChecksum;  sDisc = discrepanciasPPS;
     sSalt = saltosTiempo;  sFuera = cntFueraTrama;  sSil = cntSilencioMedio;  sUart = cntErrorUART;
+    sTern = ternasTotales;  sRep = ternasRepetidas;  sDes = desalineacionesFIFO;  sFifo = fifoLlenoVeces;
     INT1IE_bit = 1;
     U1RXIE_bit = 1;
 
@@ -374,6 +493,14 @@ void EscribirDiag() {
     PonerU32(bufferDiag, 70, prom);
     PonerU32(bufferDiag, 74, tWrUltimoUs);
     PonerU32(bufferDiag, 78, tWrN);
+    PonerU32(bufferDiag, 82, sTern);
+    PonerU32(bufferDiag, 86, sRep);
+    PonerU32(bufferDiag, 90, sDes);
+    PonerU32(bufferDiag, 94, sFifo);
+    PonerU32(bufferDiag, 98, (unsigned long)PULSOS_POR_SEG);
+    PonerU32(bufferDiag, 102, (unsigned long)ADXL_ODR_HZ);
+    PonerU32(bufferDiag, 106, ((unsigned long)idADXL[0] << 24) | ((unsigned long)idADXL[1] << 16) |
+                              ((unsigned long)idADXL[2] << 8)  |  (unsigned long)idADXL[3]);
     bufferDiag[510] = 0x55;
     bufferDiag[511] = 0xAA;
 
@@ -396,12 +523,99 @@ void VaciarUART() {
     U1STAbits.OERR = 0;
 }
 
-void ErrorFatal() {
+void ErrorFatal() {                       // fallo de SD: parpadeo rapido
     while (1) {
         asm CLRWDT;
         TEST = ~TEST;
         Delay_ms(100);
     }
+}
+
+void ErrorADXL() {                        // IDs del ADXL355 incorrectos: 2 destellos y pausa
+    while (1) {
+        asm CLRWDT;
+        TEST = 1;  Delay_ms(150);
+        TEST = 0;  Delay_ms(150);
+        TEST = 1;  Delay_ms(150);
+        TEST = 0;  Delay_ms(1000);
+    }
+}
+
+// *****************************************************************************
+// Lee el FIFO del ADXL355 y deja la terna MAS RECIENTE en ultimaMuestra.
+// Devuelve banderas: FL_FIFO_LLENO, FL_DESALINEADO, FL_REPETIDA (sin dato nuevo).
+// Solo se llama desde INT1 (unico usuario de SPI2 en operacion).
+// *****************************************************************************
+unsigned char LeerMuestraADXL() {
+    unsigned char ent, trios, t, j, fl;
+
+    fl = 0;
+    ent = ADXL355_read_byte(FIFO_ENTRIES) & 0x7F;
+    trios = ent / 3;
+
+    if (trios == 0) {                     // el sensor aun no entrego dato nuevo: se repite la ultima
+        fl |= FL_REPETIDA;
+        return fl;
+    }
+    if (trios >= 31) {                    // FIFO de 32 ternas casi lleno: puede haber perdida
+        fl |= FL_FIFO_LLENO;
+        fifoLlenoVeces++;
+    }
+    if (trios > 32) trios = 32;
+
+    for (t = 0; t < trios; t++) {
+        ADXL355_read_FIFO(muestraLeida);
+        // Marcadores: bit0 del 3er byte = 1 solo en X; bit1 = FIFO vacio (debe ser 0)
+        if (((muestraLeida[2] & 0x03) == 0x01) && ((muestraLeida[5] & 0x03) == 0x00) && ((muestraLeida[8] & 0x03) == 0x00)) {
+            for (j = 0; j < 9; j++) ultimaMuestra[j] = muestraLeida[j];
+        } else {
+            fl |= FL_DESALINEADO;
+            desalineacionesFIFO++;
+            ADXL355_write_byte(POWER_CTL, DRDY_OFF | STANDBY);     // reinicia el FIFO del sensor
+            ADXL355_write_byte(POWER_CTL, DRDY_OFF | MEASURING);
+            break;
+        }
+    }
+    return fl;
+}
+
+// *****************************************************************************
+// Cierra el sector activo: completa la META, lo marca LLENO y conmuta al otro bufer.
+// La llama INT1 (sector completo) o main con INT1 apagada (sector parcial en reposo).
+// *****************************************************************************
+void CerrarSector(unsigned char nValidas) {
+    unsigned char *p;
+    unsigned char ocupados;
+    unsigned int  k;
+
+    p = bufPtr[idxActivo];
+
+    if (nValidas < TERNAS_POR_SECTOR) {   // sector parcial: el resto de la carga util en ceros
+        for (k = OFFSET_DATOS + ((unsigned int)nValidas * 9); k < 508; k++) p[k] = 0;
+    }
+
+    if ((tsUltSec - tsIniSec) != (unsigned long)(nValidas - 1)) flagsSec |= FL_PULSO_PERDIDO;
+
+    p[10] = flagsSec;
+    p[11] = (unsigned char)(tsUltSec >> 24);
+    p[12] = (unsigned char)(tsUltSec >> 16);
+    p[13] = (unsigned char)(tsUltSec >> 8);
+    p[14] = (unsigned char)(tsUltSec);
+    p[19] = nValidas;
+    p[20] = (unsigned char)(repetidasSec >> 8);
+    p[21] = (unsigned char)(repetidasSec);
+    p[508] = 0x00;  p[509] = 0x00;                             // CRC: lo completa main
+    p[510] = 0x55;  p[511] = 0xAA;                             // fin de bloque
+
+    sectoresLlenados++;
+    estadoBuf[idxActivo] = BUF_LLENO;                          // bandera de escritura
+    idxActivo ^= 1;                                            // conmuta al bufer complementario
+    nTernas = 0;
+
+    ocupados = 0;
+    if (estadoBuf[0] != BUF_LIBRE) ocupados++;
+    if (estadoBuf[1] != BUF_LIBRE) ocupados++;
+    if (ocupados > maxOcupacion) maxOcupacion = ocupados;
 }
 
 // *****************************************************************************
@@ -468,7 +682,11 @@ void urx_1() org IVT_ADDR_U1RXINTERRUPT {
                 }
                 sincronizado = 1;
 
-                if ((ts & 1) == 0) TEST = 1; else TEST = 0;    // CP 3.1: LED segun paridad
+                ledCnt++;                                      // CP 3.1: D1 cambia cada segundo
+                if (ledCnt >= PULSOS_POR_SEG) {
+                    ledCnt = 0;
+                    TEST = ~TEST;
+                }
             } else {
                 erroresChecksum++;
             }
@@ -477,60 +695,65 @@ void urx_1() org IVT_ADDR_U1RXINTERRUPT {
 }
 
 // *****************************************************************************
-// INT1: pulso fisico de sincronismo. Alimenta de forma determinista el bufer activo.
-// Duracion tipica: ~100-150 us (llenado de 498 bytes). No usa la SD ni delays.
+// INT1: pulso fisico de sincronismo = reloj de muestreo. Toma UNA terna del ADXL355
+// y la guarda en el bufer activo. Sin delays largos y sin tocar la SD.
 // *****************************************************************************
 void int_1() org IVT_ADDR_INT1INTERRUPT {
     unsigned char *p;
-    unsigned char v;
-    unsigned int  i;
+    unsigned char fl, j;
+    unsigned int  pos;
     unsigned long ts;
-    unsigned char ocupados;
 
     INT1IF_bit = 0;
     timestamp_local++;
     pulsosPPS++;
     banPulso = 1;
 
-    if (sincronizado == 0) return;        // aun sin trama de tiempo valida: no se registra
+    if ((sincronizado == 0) || (sensorListo == 0)) return;    // aun sin tiempo valido o sensor sin arrancar
 
-    // Proteccion contra desbordamiento: nunca sobrescribir un bufer pendiente
-    if (estadoBuf[idxActivo] != BUF_LIBRE) {
-        overflowBuf++;
-        return;
+    p = bufPtr[idxActivo];
+
+    if (nTernas == 0) {                   // inicio de sector
+        // Proteccion contra desbordamiento: nunca sobrescribir un bufer pendiente
+        if (estadoBuf[idxActivo] != BUF_LIBRE) {
+            overflowBuf++;
+            return;
+        }
+        do { ts = timestamp_local; } while (ts != timestamp_local);
+        tsIniSec = ts;
+        flagsSec = 0;
+        repetidasSec = 0;
+
+        p[0] = 0xAA;  p[1] = 0x55;  p[2] = 0xAA;  p[3] = 0x55;     // cabecera
+        p[4] = 0x00;  p[5] = ID_NODO;                              // ID del nodo
+        p[6] = (unsigned char)(ts >> 24);                          // timestamp de la primera terna
+        p[7] = (unsigned char)(ts >> 16);
+        p[8] = (unsigned char)(ts >> 8);
+        p[9] = (unsigned char)(ts);
+        p[15] = (unsigned char)((unsigned int)PULSOS_POR_SEG >> 8);
+        p[16] = (unsigned char)((unsigned int)PULSOS_POR_SEG);
+        p[17] = (unsigned char)((unsigned int)ADXL_ODR_HZ >> 8);
+        p[18] = (unsigned char)((unsigned int)ADXL_ODR_HZ);
     }
 
-    ts = timestamp_local;
-    p  = bufPtr[idxActivo];
-
-    p[0] = 0xAA;  p[1] = 0x55;  p[2] = 0xAA;  p[3] = 0x55;     // cabecera
-    p[4] = 0x00;  p[5] = ID_NODO;                              // ID del nodo
-    p[6] = (unsigned char)(ts >> 24);                          // timestamp big-endian
-    p[7] = (unsigned char)(ts >> 16);
-    p[8] = (unsigned char)(ts >> 8);
-    p[9] = (unsigned char)(ts);
-
-#if PATRON_CONTINUO == 1
-    v = (unsigned char)((sectoresLlenados * 498UL) & 0xFFUL);
-#else
-    v = 0;
-#endif
-    for (i = 0; i < 498; i++) {                                // carga util sintetica 0-255
-        p[10 + i] = v;
-        v++;
+    fl = LeerMuestraADXL();
+    flagsSec |= (fl & (FL_FIFO_LLENO | FL_DESALINEADO | FL_REPETIDA));
+    if ((fl & FL_REPETIDA) != 0) {
+        repetidasSec++;
+        ternasRepetidas++;
     }
 
-    p[508] = 0x00;  p[509] = 0x00;                             // CRC: lo completa main
-    p[510] = 0x55;  p[511] = 0xAA;                             // fin de bloque
+    pos = OFFSET_DATOS + ((unsigned int)nTernas * 9);
+    for (j = 0; j < 9; j++) p[pos + j] = ultimaMuestra[j];
 
-    sectoresLlenados++;
-    estadoBuf[idxActivo] = BUF_LLENO;                          // bandera de escritura
-    idxActivo ^= 1;                                            // conmuta al bufer complementario
+    do { ts = timestamp_local; } while (ts != timestamp_local);
+    tsUltSec = ts;
+    nTernas++;
+    ternasTotales++;
 
-    ocupados = 0;
-    if (estadoBuf[0] != BUF_LIBRE) ocupados++;
-    if (estadoBuf[1] != BUF_LIBRE) ocupados++;
-    if (ocupados > maxOcupacion) maxOcupacion = ocupados;
+    if (nTernas >= TERNAS_POR_SECTOR) {
+        CerrarSector(TERNAS_POR_SECTOR);
+    }
 }
 
 // *****************************************************************************
@@ -554,7 +777,8 @@ void ConfiguracionPrincipal() {
     ANSELA = 0;
     ANSELB = 0;
 
-    ConfigurarPPS_SPI1();
+    ConfigurarPPS_SPI1();                 // microSD
+    ConfigurarPPS_SPI2();                 // ADXL355
     ConfigurarPPS_UART1();
     ConfigurarPPS_INT1();
 
@@ -563,8 +787,8 @@ void ConfiguracionPrincipal() {
     SD_ACTIVO_Direction = 0;
     SD_ACTIVO = 0;
 
-    CsADXL_Direction = 0;
-    CsADXL = 1;
+    TRISAbits.TRISA3 = 0;                 // CS_ADXL355 (RA3) como salida, inactivo en alto
+    CS_ADXL355 = 1;
     sd_CS_tris = 0;
     sd_CS_lat = 1;
     sd_detect_tris = 1;
@@ -592,7 +816,7 @@ void ConfiguracionPrincipal() {
 #endif
     IPC5bits.INT1IP = 0x05;
     INT1IF_bit = 0;
-    INT1IE_bit = 0;                       // se habilita en main() tras iniciar la SD
+    INT1IE_bit = 0;                       // se habilita en main() tras iniciar SD y ADXL355
 
     INTCON2.GIE = 1;
 }
@@ -635,6 +859,23 @@ void ConfigurarPPS_SPI1() {
     TRISBbits.TRISB7 = 0;
     TRISBbits.TRISB8 = 0;
     TRISBbits.TRISB9 = 1;
+}
+
+void ConfigurarPPS_SPI2() {               // ADXL355: SCK2 = RB5 (RP37), SDO2 = RB6 (RP38), SDI2 = RB1 (RPI33)
+    asm {
+        MOV #0x46, W0
+        MOV #0x57, W1
+        MOV #0x0742, W2
+        MOV.b W0, [W2]
+        MOV.b W1, [W2]
+        BCLR OSCCON, #6
+    }
+    RPOR1 = (RPOR1 & 0x00FF) | 0x0900;    // RP37 (RB5) -> SCK2OUT (conserva RP36 = U1TX)
+    RPOR2 = (RPOR2 & 0xFF00) | 0x0008;    // RP38 (RB6) -> SDO2 (conserva RP39 = SCK1)
+    RPINR22_REG = (RPINR22_REG & 0xFF00) | 33;   // RPI33 (RB1) <- SDI2
+    TRISBbits.TRISB5 = 0;                 // SCK2 salida
+    TRISBbits.TRISB6 = 0;                 // MOSI salida
+    TRISBbits.TRISB1 = 1;                 // MISO entrada
 }
 
 void ConfigurarPPS_UART1() {

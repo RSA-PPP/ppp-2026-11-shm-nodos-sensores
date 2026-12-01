@@ -1,12 +1,20 @@
 /*-------------------------------------------------------------------------------------------------------------------------
-Nodo Concentrador - Sistema de Monitorizacion de Salud Estructural V1.8 (Fase 4)
+Nodo Concentrador - Sistema de Monitorizacion de Salud Estructural V1.9 (Fase 5)
 Autor original: Geovanny Cullquicondo
 
-Descripcion (Fase 3):
+Descripcion:
   - Timer3 genera una base de 1 ms; cada PERIODO_SYNC_MS ms emite un pulso (PULSOS_POR_SEG).
-  - En cada segundo, la ISR SOLO: incrementa el timestamp, sube el pulso INT_SINC_1
+  - En cada pulso, la ISR SOLO: incrementa el timestamp, sube el pulso INT_SINC_1
     y levanta una bandera. No transmite ni usa delays dentro de la ISR.
   - El bucle principal envia la trama de tiempo por RS485 (UART2 + MAX485) y baja el pulso.
+
+Fase 5:
+  - Cada pulso es el reloj de muestreo de los nodos (1 terna del ADXL355 por pulso).
+    PULSOS_POR_SEG debe ser IGUAL al PULSOS_POR_SEG del firmware de los nodos (125).
+  - Tren finito: NUM_PULSOS_TREN pulsos y se detiene, sin apagar el Concentrador. Los nodos, al dejar
+    de recibir pulsos, graban el sector parcial y el sector de diagnostico, y encienden D1 fijo.
+  - Al terminar el tren, D5 (RA1) parpadea lento (250 ms): ya se puede esperar a que los nodos
+    terminen (D1 fijo) y apagar todo.
 
 Trama de tiempo (8 bytes):
   [0x3A][0xFF broadcast][0x54 'T'][TS byte3 MSB][TS byte2][TS byte1][TS byte0 LSB][Checksum]
@@ -15,16 +23,16 @@ Trama de tiempo (8 bytes):
 Hardware:
   dsPIC33EP256MC202, Fosc = 80 MHz (FRC+PLL), Fcy = 40 MHz
   RB15 = U2RX (RP47), RB4 = U2TX (RP36), RB11 = DE/RE del MAX485
-  D5 (RA1)  -> Heartbeat, cambia cada segundo.
+  D5 (RA1)  -> Cambia en cada pulso (a 125 pps se ve fijo); parpadeo lento = tren terminado.
   D2 (RA3)  -> Cambia cada vez que se envia una trama RS485.
-  INT_SINC_1 (RA0) -> Pulso fisico de sincronismo (1 pps).
+  INT_SINC_1 (RA0) -> Pulso fisico de sincronismo.
 
 Proyecto MikroC:
   - Edit Project: Oscillator Frequency = 80.000000 MHz (afecta Delay_ms / Delay_us).
   - Agregar rs485.c al proyecto (Source Files). NO usar #include "rs485.c".
 ---------------------------------------------------------------------------------------------------------------------------*/
 
-// 0 = funcionamiento normal (1 trama por segundo)
+// 0 = funcionamiento normal
 // 1 = depuracion con osciloscopio: una trama cada ~1 ms
 // 2 = depuracion con multimetro: DE fijo en alto y 0x00 continuo
 // 3 = prueba de hardware sin UART: RB4 alterna cada 500 ms con DE fijo en alto
@@ -36,7 +44,6 @@ Proyecto MikroC:
 #define OSC_TUN                0
 
 // Baud del bus RS485. Debe ser IGUAL en el Concentrador y en los nodos.
-// 2 Mbps y 1 Mbps dieron bytes con bits perdidos; se prueba 500 kbps.
 #define BAUD_RS485             500000
 
 ////////////////////////////////////////////////////         Pines         /////////////////////////////////////////////////
@@ -57,15 +64,17 @@ sbit INT_SINC_2_Direction at TRISA3_bit;
 
 //////////////////////////////////////////////  Constantes  /////////////////////////////////////////////////////////////////
 
-// Fase 4: tasa de pulsos y tren finito para las pruebas de estres.
-// PULSOS_POR_SEG debe dividir 1000 (1, 2, 4, 5, 8, 10, 20, 25, 40, 50, 100, 125, 200, 250, 500).
-// Recomendado <= 200: el nodo usa un silencio de 2 ms para separar tramas.
-#define PULSOS_POR_SEG        1
-// 0 = pulsos continuos. N > 0 = emite exactamente N pulsos y se detiene.
-// Cada nodo graba N-1 sectores (el primer pulso llega antes de la primera trama de tiempo),
-// por eso para 500 sectores por tarjeta se usa N = 501.
-#define NUM_PULSOS_TREN       0
-// Espera antes de iniciar un tren finito, para que los nodos terminen SD_Init y queden listos.
+// Tasa de pulsos = tasa de muestreo de los nodos. Debe dividir 1000
+// (1, 2, 4, 5, 8, 10, 20, 25, 40, 50, 100, 125, 200, 250, 500). Debe coincidir con los nodos.
+#define PULSOS_POR_SEG        125
+
+// 0 = pulsos continuos. N > 0 = emite exactamente N pulsos y se detiene (el Concentrador sigue encendido).
+// Duracion = N / PULSOS_POR_SEG segundos. Valores de referencia a 125 pulsos/s:
+//     2 min =  15000      5 min =  37500      15 min = 112500UL      30 min = 225000UL
+// OJO: los valores mayores a 32767 llevan sufijo UL.
+#define NUM_PULSOS_TREN       112500UL
+
+// Espera antes de iniciar un tren finito, para que los nodos terminen SD_Init, el ADXL355 y queden listos.
 #define RETARDO_INICIO_S      10
 
 #define PERIODO_SYNC_MS       (1000 / PULSOS_POR_SEG)
@@ -78,7 +87,7 @@ sbit INT_SINC_2_Direction at TRISA3_bit;
 
 //////////////////////////////////////////////  Variables globales  /////////////////////////////////////////////////////////
 
-// Reloj maestro de la red (segundos desde el arranque). Se modifica en ISR.
+// Reloj maestro de la red (contador de pulsos desde el arranque). Se modifica en ISR.
 volatile unsigned long timestamp_global;
 volatile unsigned long pulsosEmitidos;     // pulsos emitidos en el tren actual
 volatile unsigned short banSyncPendiente;
@@ -144,7 +153,7 @@ void main() {
      INT_SINC_2 = 1;    // D2 encendido
 
      MSRS485 = 1;       // MAX485 en transmision permanente: el bus reposa manejado en nivel alto
-                        // (el Concentrador es el unico transmisor en esta fase; ver RS485_MANTENER_DE_ALTO en rs485.c)
+                        // (el Concentrador es el unico transmisor; ver RS485_MANTENER_DE_ALTO en rs485.c)
 
      SPI1BUF = 0x00;
 
@@ -153,7 +162,6 @@ void main() {
 
 #if MODO_PRUEBA_CONTINUA == 3
      // ---- Modo 3: SIN UART. RB4 como pin normal que alterna cada 500 ms, DE fijo en alto ----
-     // Prueba pura de hardware: el pin 4 del MAX485 debe ir 3.3 V / 0 V cada 0.5 s.
      RPOR1bits.RP36R = 0;       // Desconecta U2TX del pin
      TRISBbits.TRISB4 = 0;
      MSRS485 = 1;
@@ -166,7 +174,6 @@ void main() {
      }
 #elif MODO_PRUEBA_CONTINUA == 2
      // ---- Modo 2: DE fijo en alto y bytes 0x00 sin parar. Se mide con multimetro ----
-     // Esperado: pin 3 del MAX485 = 3.3 V fijo; pin 4 (DI) = ~0.3 V (casi siempre bajo).
      MSRS485 = 1;
      while(1){
           asm CLRWDT;
@@ -211,6 +218,12 @@ void main() {
                Delay_us(ANCHO_PULSO_SYNC_US);
                INT_SINC_1 = 0;                     // Fin del pulso fisico
           }
+#if NUM_PULSOS_TREN > 0
+          else if (T3CON.TON == 0){                // Tren terminado: D5 parpadea lento (250 ms)
+               INT_SINC = ~INT_SINC;
+               Delay_ms(250);
+          }
+#endif
      }
 #endif
 }
@@ -225,7 +238,7 @@ void ConfiguracionPrincipal(){
      PLLFBDbits.PLLDIV = 150;
      OSCTUN = (OSC_TUN & 0x3F);          // Ajuste fino del FRC
      while (OSCCONbits.LOCK != 1) {};    // Espera a que el PLL enganche
-     Delay_ms(100);                      // Estabilizacion antes de configurar UART a 2 Mbps
+     Delay_ms(100);                      // Estabilizacion antes de configurar UART
 
      ANSELA = 0;
      ANSELB = 0;
@@ -238,7 +251,7 @@ void ConfiguracionPrincipal(){
      TRISBbits.TRISB4 = 0;      // TX (RB4) como salida
      TRISBbits.TRISB15 = 1;     // RX (RB15) como entrada
 
-     // RS485 a 2 Mbps (UART2): RX = RB15 (RP47), TX = RB4 (RP36)
+     // RS485 (UART2): RX = RB15 (RP47), TX = RB4 (RP36)
      RPINR19bits.U2RXR = 0x2F;
      RPOR1bits.RP36R = 0x03;
      UART2_Init_Advanced(BAUD_RS485, _UART_8BIT_NOPARITY, _UART_ONE_STOPBIT, _UART_HI_SPEED);
@@ -308,13 +321,13 @@ void CambiarEstadoBandera(unsigned short bandera, unsigned short estado){
 //////////////////////////////////////////////////////////////  INTERRUPCIONES  /////////////////////////////////////////////////
 
 void spi_1() org  IVT_ADDR_SPI1INTERRUPT {
-     // Logica de la Raspberry sin cambios (provisional en Fase 3)
+     // Logica de la Raspberry sin cambios (provisional)
      SPI1IF_bit = 0;
      bufferSPI = SPI1BUF;
 }
 
 //*****************************************************************************************************************************
-// Base de tiempo de 1 s. SIN delays y SIN transmision: solo marca el instante y avisa al main.
+// Base de tiempo de pulsos. SIN delays y SIN transmision: solo marca el instante y avisa al main.
 //*****************************************************************************************************************************
 void Timer3Int() org IVT_ADDR_T3INTERRUPT{
      static unsigned int contadorSync = 0;
@@ -357,5 +370,5 @@ void urx_2() org  IVT_ADDR_U2RXINTERRUPT {
      while (U2STAbits.URXDA) {        // Vaciar la FIFO
          byteRS485 = U2RXREG;
      }
-     // Logica de recepcion original para la Raspberry: provisional, no se usa en Fase 3
+     // Logica de recepcion original para la Raspberry: provisional, no se usa en esta fase
 }
